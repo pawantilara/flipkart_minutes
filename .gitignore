@@ -1,0 +1,10 @@
+# Binaries
+*.exe
+*.test
+*.out
+/flipkart_minutes
+
+# IDE
+.idea/
+.vscode/
+.DS_Store
