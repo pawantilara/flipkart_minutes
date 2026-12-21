@@ -28,6 +28,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+          cache: false   # no go.sum (no dependencies), so nothing to cache
 
       - name: Vet
         run: go vet ./...
@@ -63,7 +64,10 @@ jobs:
           echo "tag=$next" >> "$GITHUB_OUTPUT"
           echo "sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
 
+      # ECR push is optional: it switches on once the ECR_REPOSITORY variable is set.
+      # Until then the image is only built (to prove it builds) and the git tag is created.
       - name: Configure AWS credentials
+        if: env.ECR_REPOSITORY != ''
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
@@ -71,27 +75,42 @@ jobs:
 
       - name: Log in to Amazon ECR
         id: ecr
+        if: env.ECR_REPOSITORY != ''
         uses: aws-actions/amazon-ecr-login@v2
 
-      - name: Set image URI
+      - name: Set image name
         id: image
-        run: echo "uri=${{ steps.ecr.outputs.registry }}/${ECR_REPOSITORY}:${{ steps.version.outputs.tag }}" >> "$GITHUB_OUTPUT"
+        run: |
+          tag="${{ steps.version.outputs.tag }}"
+          sha="sha-${{ steps.version.outputs.sha }}"
+          if [ -n "$ECR_REPOSITORY" ]; then
+            repo="${{ steps.ecr.outputs.registry }}/${ECR_REPOSITORY}"
+            echo "push=true" >> "$GITHUB_OUTPUT"
+          else
+            repo="flipkart-minutes"
+            echo "push=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "uri=${repo}:${tag}" >> "$GITHUB_OUTPUT"
+          {
+            echo "tags<<EOF"
+            echo "${repo}:${tag}"
+            echo "${repo}:${sha}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@v3
 
-      - name: Build and push
+      - name: Build image (and push to ECR if configured)
         uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/amd64
-          push: true
-          tags: |
-            ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ steps.version.outputs.tag }}
-            ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:sha-${{ steps.version.outputs.sha }}
+          push: ${{ steps.image.outputs.push }}
+          tags: ${{ steps.image.outputs.tags }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      # Tag the commit only after the image is in ECR, so every git tag has an image
+      # Tag the commit only after the image built (and pushed), so every tag is deployable
       - name: Create git tag
         run: |
           git tag "${{ steps.version.outputs.tag }}" "$GITHUB_SHA"
@@ -100,7 +119,11 @@ jobs:
       - name: Summary
         run: |
           {
-            echo "### Image published :rocket:"
+            if [ "${{ steps.image.outputs.push }}" = "true" ]; then
+              echo "### Image published to ECR :rocket:"
+            else
+              echo "### Release tagged (image built, not pushed: ECR not configured yet)"
+            fi
             echo ""
             echo "| | |"
             echo "|---|---|"
